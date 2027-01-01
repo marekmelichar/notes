@@ -50,9 +50,10 @@ Jobs (path-filtered via `dorny/paths-filter`):
 | Job | Trigger | Action |
 |---|---|---|
 | `changes` | always | Determines which paths changed |
-| `build-api` | `api/**` changed | Docker build → push `ghcr.io/<repo>/api:{latest, sha}` |
-| `build-ui` | `ui/**` changed | Docker build → push `ghcr.io/<repo>/frontend:{latest, sha}` |
-| `deploy` | any of above succeeded **or** `docker-compose.prod.yml`/`init-db.sql`/`notes-prod-realm.json` changed | ssh `deploy <sha>` to a restricted hook on the VPS, which checks the sha is the head of `main`, fetches that commit's compose/init/realm files from GitHub, validates, then `docker compose pull && up -d` (hook source: VPS-manager `remote/notes-deploy-hook.sh`) |
+| `tests` | `api/**` or `ui/**` changed | Reusable `tests.yml`: frontend lint + unit tests, API integration tests. A failure stops the builds and the deploy |
+| `build-api` | `api/**` changed, after `tests` | Docker build → push `ghcr.io/<repo>/api:{latest, sha}` |
+| `build-ui` | `ui/**` changed, after `tests` | Docker build → push `ghcr.io/<repo>/frontend:{latest, sha}` |
+| `deploy` | tests didn't fail, and a build succeeded **or** `docker-compose.prod.yml`/`init-db.sql`/`notes-prod-realm.json` changed | ssh `deploy <sha>` to a restricted hook on the VPS, which checks the sha is the head of `main`, fetches that commit's compose/init/realm files from GitHub, validates, then `docker compose pull && up -d` (hook source: VPS-manager `remote/notes-deploy-hook.sh`) |
 
 If a change touches **only docs** (or another non-deploying path), the workflow runs but every build skips and `deploy` is gated off — the system is left untouched.
 

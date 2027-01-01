@@ -36,19 +36,18 @@ flowchart LR
     end
 
     subgraph Data[Data Tier]
-        DB[(PostgreSQL 16<br/>notes + keycloak DBs)]
+        DB[(PostgreSQL 16<br/>notes DB)]
         Files[/uploads volume<br/>file attachments/]
     end
 
     User -->|HTTPS| Nginx
     Nginx -->|/| UI
     Nginx -->|/api/*| API
-    Nginx -->|/realms/*<br/>/resources/*| KC
+    Nginx -.->|/realms/* redirected to<br/>auth.nettio.eu| KC
 
     UI -.->|env.js runtime config| UI
     API -->|Npgsql| DB
     API -->|read/write| Files
-    KC -->|JDBC| DB
     API -->|JWKS validate| KC
 ```
 
@@ -91,13 +90,13 @@ sequenceDiagram
 | Editor | TipTap (ProseMirror) | See [editor architecture](../ui/docs/editor-architecture.md) |
 | Routing | react-router-dom v7 | `createBrowserRouter` + `ProtectedRoute` guard |
 | i18n | i18next + http-backend | English + Czech, runtime-loaded from `/locales/` |
-| API | .NET 10 + ASP.NET Core | Controllers + minimal API mix |
+| API | .NET 10 + ASP.NET Core | Controllers (plus health-check endpoints) |
 | ORM | Entity Framework Core + Npgsql | Code-first migrations |
-| Database | PostgreSQL 16 | Shared between app and Keycloak (separate DBs) |
-| Auth | Keycloak 26 | OIDC, PKCE, JWT bearer; see [auth.md](./auth.md) |
-| Reverse proxy | Nginx 1.27 | TLS termination, SPA fallback, rate limit |
+| Database | PostgreSQL 16 | `notes` DB; locally it also hosts Keycloak's DB. Production Keycloak is the shared login in nettio-platform |
+| Auth | Keycloak 26 | OIDC, PKCE, JWT bearer (shared realm `nettio` in prod); see [auth.md](./auth.md) |
+| Reverse proxy | Nginx | Edge proxy + TLS live in the nettio-platform repo; the frontend container's Nginx 1.27 does SPA fallback |
 | Container | Docker + Compose | Dev = `docker-compose.yml`; prod = `docker-compose.prod.yml` |
-| CI/CD | GitHub Actions + GHCR | Path-filtered builds → SSH deploy |
+| CI/CD | GitHub Actions + GHCR | Path-filtered tests + builds → restricted SSH deploy hook |
 
 ## Repository layout
 
@@ -136,13 +135,11 @@ notes/
 │   ├── docs/                        # Frontend-specific docs
 │   ├── Dockerfile
 │   └── nginx.conf                   # SPA fallback + headers (frontend container)
-├── deploy/
-│   └── nginx.conf                   # Edge reverse proxy (production)
 ├── docs/                            # ← you are here
 ├── scripts/                         # One-off ops scripts (Notion import, SQL dump)
 ├── docker-compose.yml               # Local dev stack
 ├── docker-compose.prod.yml          # Production stack
-├── init-db.sql                      # Creates `notes` + `keycloak` databases
+├── init-db.sql                      # Creates `notes` + `keycloak` databases (keycloak DB used locally)
 ├── notes-dev-realm.json             # Keycloak dev realm export
 └── notes-prod-realm.json            # Keycloak prod realm export
 ```
@@ -186,7 +183,7 @@ notes/
 | Customize MUI | `ui/src/theme/` |
 | Add a translation | `ui/public/locales/{en,cs}/translation.json` |
 | Configure auth | `notes-{dev,prod}-realm.json` + reload Keycloak |
-| Change CI | `.github/workflows/deploy.yml` |
+| Change CI | `.github/workflows/deploy.yml` (+ `tests.yml`, `validate.yml`) |
 | Change deploy stack | `docker-compose.prod.yml` (routing/TLS: nettio-platform repo, `nginx/sites/notes.conf`) |
 
 ## See also

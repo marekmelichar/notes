@@ -107,7 +107,7 @@ cd api && dotnet test
 
 The doc set notes several known gaps you may encounter:
 
-- **CI doesn't run tests** — only image builds. ([docs/testing.md](./docs/testing.md#ci))
+- **Playwright E2E isn't in CI** — unit and API integration tests run on PRs and before deploy. ([docs/testing.md](./docs/testing.md#ci))
 - **No automated backups** — manual `pg_dump` only. ([docs/operations.md](./docs/operations.md#backups))
 - **No Content Security Policy** ([docs/security.md](./docs/security.md#http-security-headers))
 - **Trash retention window** isn't a configurable env var yet ([ADR 0008](./docs/adr/0008-soft-delete-with-trash-cleanup.md))
