@@ -12,8 +12,11 @@ docker compose -f docker-compose.prod.yml logs --tail=200 -f
 
 # Single service
 docker compose -f docker-compose.prod.yml logs -f api
-docker compose -f docker-compose.prod.yml logs -f keycloak
-docker compose -f docker-compose.prod.yml logs -f nginx
+docker compose -f docker-compose.prod.yml logs -f frontend
+
+# Edge Nginx and the shared Keycloak belong to nettio-platform (plain docker)
+docker logs -f edge-nginx
+docker logs -f auth-keycloak
 
 # Since a timestamp
 docker compose -f docker-compose.prod.yml logs --since=2h api
@@ -26,10 +29,10 @@ Useful filters:
 docker compose -f docker-compose.prod.yml logs api 2>&1 | grep -E '(ERR|fail|Exception)'
 
 # 5xx at the edge
-docker compose -f docker-compose.prod.yml logs nginx 2>&1 | grep ' 50[0-9] '
+docker logs edge-nginx 2>&1 | grep ' 50[0-9] '
 
 # Keycloak failed logins
-docker compose -f docker-compose.prod.yml logs keycloak 2>&1 | grep -i 'login_error\|invalid_grant'
+docker logs auth-keycloak 2>&1 | grep -i 'login_error\|invalid_grant'
 ```
 
 The API includes a `traceId` in every ProblemDetails error response — the same `traceId` is in the .NET log line. Cross-reference user-reported errors that way.
@@ -49,7 +52,7 @@ docker compose -f docker-compose.prod.yml exec -T postgres \
   | gzip > "backups/pgdumpall-$(date +%Y%m%dT%H%M%S).sql.gz"
 ```
 
-This dumps **both** `notes` and `keycloak` databases plus globals (roles).
+This dumps the `notes` database plus globals (roles). The `keycloak` database in this Postgres is unused in production (the shared login has its own database).
 
 For app-only backups (smaller, faster):
 
@@ -61,12 +64,12 @@ docker compose -f docker-compose.prod.yml exec -T postgres \
 
 ### File attachments
 
-Stored in the `uploads_data` Docker volume, mounted into the API container at `/app/uploads`.
+Stored in the `uploads_data` compose volume (external Docker volume `nettio_uploads_data`), mounted into the API container at `/app/uploads`.
 
 ```bash
 # Snapshot to a tarball
 docker run --rm \
-  -v notes_uploads_data:/data:ro \
+  -v nettio_uploads_data:/data:ro \
   -v "$PWD/backups":/backup \
   alpine tar czf "/backup/uploads-$(date +%Y%m%dT%H%M%S).tar.gz" -C /data .
 ```
@@ -81,25 +84,23 @@ docker run --rm \
 
 ### Postgres restore
 
-> **Stop the API and Keycloak first** to prevent writes during restore.
+> **Stop the API first** to prevent writes during restore.
 
 ```bash
 ssh deploy@<vps>
 cd /opt/notes
-docker compose -f docker-compose.prod.yml stop api keycloak
+docker compose -f docker-compose.prod.yml stop api
 
 # Drop and recreate (destructive!)
 docker compose -f docker-compose.prod.yml exec -T postgres \
   psql -U postgres -c 'DROP DATABASE notes;'
-docker compose -f docker-compose.prod.yml exec -T postgres \
-  psql -U postgres -c 'DROP DATABASE keycloak;'
 
 # Restore from dump
 gunzip -c backups/pgdumpall-<timestamp>.sql.gz \
   | docker compose -f docker-compose.prod.yml exec -T postgres \
     psql -U postgres
 
-docker compose -f docker-compose.prod.yml start api keycloak
+docker compose -f docker-compose.prod.yml start api
 ```
 
 Verify:
@@ -113,7 +114,7 @@ curl https://notes.nettio.eu/api/health/ready
 ```bash
 docker compose -f docker-compose.prod.yml stop api
 docker run --rm \
-  -v notes_uploads_data:/data \
+  -v nettio_uploads_data:/data \
   -v "$PWD/backups":/backup:ro \
   alpine sh -c 'rm -rf /data/* && tar xzf /backup/uploads-<timestamp>.tar.gz -C /data'
 docker compose -f docker-compose.prod.yml start api
@@ -170,12 +171,12 @@ HSTS makes this user-invisible-fixable; the fix must happen on the server. In or
 
 ### "Invalid issuer" or 401 on every call
 
-- Keycloak issuer mismatch. Verify `KC_HOSTNAME` in `docker-compose.prod.yml` matches what tokens contain (`jwt.io` decode the access token from a browser cookie/storage).
-- The realm export's `realm` field and the URL must agree.
+- Keycloak issuer mismatch. Verify `Keycloak__Issuer` in `docker-compose.prod.yml` (`https://auth.nettio.eu/realms/nettio`) matches the `iss` in the token (`jwt.io` decode the access token from a browser cookie/storage).
+- The realm name and the URL must agree.
 
 ### Login redirects in a loop
 
-- Redirect URI in the realm doesn't include the current origin → Keycloak silently fails the post-login redirect. Edit `notes-prod-realm.json`, restart `keycloak`.
+- Redirect URI in the realm doesn't include the current origin → Keycloak silently fails the post-login redirect. Fix the `notes-frontend` client in the shared realm (nettio-platform repo).
 - Cookies blocked / third-party cookie restrictions → check that the Keycloak SSO cookie can be set on the auth domain (current setup uses a top-window redirect, no iframe — see [auth.md § How `check-sso` works here](./auth.md#how-check-sso-works-here)).
 
 ### `503 Service Unavailable` from the edge
@@ -189,10 +190,10 @@ HSTS makes this user-invisible-fixable; the fix must happen on the server. In or
 - Disk full? `df -h /var/lib/docker`.
 - Last resort: stop everything, snapshot the volume, drop it, restore from backup.
 
-### Keycloak can't reach Postgres
+### Keycloak is down or unreachable from the API
 
-- Check the `keycloak` service env vars: `KC_DB_URL`, `KC_DB_USERNAME`, `KC_DB_PASSWORD`. They reference `${POSTGRES_USER}` / `${POSTGRES_PASSWORD}` from `.env`.
-- Network: both should be on the same Docker network (compose handles this by default).
+- Keycloak is the shared `auth-keycloak` container from nettio-platform, with its own database; troubleshoot it there.
+- The API reaches it as `http://auth-keycloak:8080` over the external `edge` network (`docker network inspect edge`).
 
 ### File uploads fail with `413 Request Entity Too Large`
 

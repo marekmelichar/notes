@@ -107,7 +107,7 @@ Defined in `api/EpoznamkyApi/Data/AppDbContext.cs`:
 
 `Note.SearchVector` is a PostgreSQL `tsvector` computed from `Title` (weight A) + `Content` (weight B), with diacritics stripped via the `unaccent` extension. Built in migration `20260125000000_AddFullTextSearch` and refined in `20260216000001_AddDiacriticInsensitiveSearch`.
 
-Queries use `ILIKE` for short fragments and `tsvector @@ websearch_to_tsquery` for full search. See `NoteService.SearchNotesAsync`.
+Queries strip diacritics and non-word characters from the input, turn each term into a prefix match (`term:*`, AND-ed together) and run `SearchVector @@ to_tsquery('simple', …)`, ranked by `ts_rank`. There is no `ILIKE` path. See `NoteService.SearchNotesInternalAsync`.
 
 ## Validation rules (request DTOs)
 

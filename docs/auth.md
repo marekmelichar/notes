@@ -37,21 +37,21 @@ sequenceDiagram
 
 ## Realms & clients
 
-Two realm exports are checked into the repo:
+Two realm exports are checked into the repo. **Production no longer uses Keycloak from this repo's compose file:** it signs in against the shared login in the nettio-platform repo (realm `nettio` at `https://auth.nettio.eu`, client `notes-frontend`). `notes-prod-realm.json` is the older per-app export and is no longer imported by `docker-compose.prod.yml`.
 
 | File | Realm | SSL | Client | Type | Notes |
 |---|---|---|---|---|---|
-| `notes-dev-realm.json` | `notes` | `none` | `notes-frontend` | Public, PKCE S256 | Test user `testuser/testuser`. 30d idle / 365d max session. |
-| `notes-prod-realm.json` | `notes` | `external` | `notes-frontend` | Public, PKCE S256 | Roles: `user` (default), `admin`. Access token TTL 300s. |
+| `notes-dev-realm.json` | `notes` | `none` | `notes-frontend` | Public, PKCE S256 | Local dev only. Test user `testuser/testuser`. 30d idle / 365d max session. |
+| `notes-prod-realm.json` | `notes` | `external` | `notes-frontend` | Public, PKCE S256 | Legacy prod export. Roles: `user` (default), `admin`. Access token TTL 300s. |
 
 **Redirect URIs / Web origins**
 
 | Env | Redirect URIs | Web origins |
 |---|---|---|
 | Dev | `http://localhost:3000/*`, `http://localhost:5173/*` | same |
-| Prod | `https://notes.nettio.eu/*` (+ post-logout) | `https://notes.nettio.eu`, `+` |
+| Prod (`notes-prod-realm.json`) | `https://notes.nettio.eu/*`, plus the localhost / `127.0.0.1` / `host.docker.internal` dev origins on ports 3000 and 5173 | same origins, plus `+` |
 
-Both realms are imported on container start (`--import-realm`). Schema and user data live in the `keycloak` database in the same Postgres instance.
+Locally, the dev realm is imported on Keycloak container start (`--import-realm`); its data lives in the `keycloak` database in the local Postgres instance. In production the realm is owned by the nettio-platform repo.
 
 ## Frontend integration
 
@@ -61,9 +61,10 @@ The SPA does **not** know its Keycloak URL at build time. Config is injected at 
 
 ```js
 // env.js (rewritten on container boot)
+// production values (docker-compose.prod.yml)
 window.API_URL = "https://notes.nettio.eu";
-window.KEYCLOAK_URL = "https://notes.nettio.eu";
-window.KEYCLOAK_REALM = "notes";
+window.KEYCLOAK_URL = "https://auth.nettio.eu";
+window.KEYCLOAK_REALM = "nettio";
 window.KEYCLOAK_CLIENT_ID = "notes-frontend";
 ```
 
@@ -117,22 +118,27 @@ With `onLoad: 'check-sso'`, **`checkLoginIframe: false`**, and **no** `silentChe
 
 ```csharp
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
-    .AddJwtBearer(opts => {
-        opts.Authority = builder.Configuration["Keycloak:Authority"];   // dev
-        opts.MetadataAddress = ...                                       // prod issuer
-        opts.Audience = "account";
-        opts.RequireHttpsMetadata = false;   // Nginx terminates TLS
-        opts.TokenValidationParameters = new() {
-            ValidateIssuer = !isDev,
-            ValidateAudience = !isDev,
+    .AddJwtBearer(options => {
+        options.Authority = keycloakAuthority;   // Keycloak:Authority (metadata/JWKS URL)
+        options.Audience = "account";
+        options.RequireHttpsMetadata = false;    // Nginx terminates TLS
+        options.TokenValidationParameters = new TokenValidationParameters {
+            ValidateIssuer = !isDevelopment,
+            ValidateAudience = !isDevelopment,
+            ValidateLifetime = true,
+            ValidateIssuerSigningKey = true,
+            ValidIssuer = keycloakIssuer,        // Keycloak:Issuer, defaults to Authority
+            ValidAudience = "account",
             NameClaimType = "preferred_username",
+            RoleClaimType = "realm_access"
         };
     });
 ```
 
 Notes:
 
-- **Issuer** comes from `Keycloak:Authority` (dev) or `Keycloak:Issuer` (prod) config keys. Default: `http://localhost:8080/realms/notes`.
+- **Authority** (where metadata and JWKS are fetched) is `Keycloak:Authority`; default `http://localhost:8080/realms/notes`. In prod it is the internal URL `http://auth-keycloak:8080/realms/nettio`.
+- **Issuer** (the expected `iss`) is `Keycloak:Issuer`, falling back to the Authority. In prod it is the public `https://auth.nettio.eu/realms/nettio`, because the internal URL differs from what tokens contain.
 - **Audience** is `"account"` (Keycloak's default for public clients). If you change this, update both the realm and `Program.cs`.
 - **JWKS** is fetched lazily and cached per the JWT bearer middleware defaults (1h refresh, 24h fail).
 - **TLS metadata** is *not* required because Nginx terminates HTTPS at the edge and forwards plain HTTP internally. If you ever expose the API directly, flip `RequireHttpsMetadata = true`.
@@ -179,7 +185,7 @@ Always treat `UserId` as the source of truth. **Never** accept a `userId` from r
 - **CORS in dev**: API allow-lists `localhost:3000` (Docker) and `localhost:5173` (Vite). Adding a new dev origin? Add it in `Program.cs` *and* the dev realm `webOrigins`.
 - **"Invalid redirect URI"** at login: redirect URI in the Keycloak client must match exactly (including trailing wildcard or none). Edit the realm JSON, restart Keycloak.
 - **Token expired loops**: proactive refresh + 401-retry should prevent these. If you see repeated 401s, check `keycloak.token` in the console and inspect with [jwt.io](https://jwt.io).
-- **Keycloak `iss` mismatch in prod**: behind Nginx, Keycloak must know its public URL via the `KC_HOSTNAME` env var, otherwise it issues tokens with internal `iss` that the API rejects. See `docker-compose.prod.yml`.
+- **Keycloak `iss` mismatch in prod**: behind Nginx, Keycloak must know its public URL (configured in the nettio-platform repo), otherwise it issues tokens with an internal `iss` that the API rejects. The API's expected value is `Keycloak__Issuer` in `docker-compose.prod.yml`.
 
 ## Pointers
 
